@@ -108,6 +108,7 @@ class AnalysisWidget(QWidget):
         self.visualize       = plot_manager()
         self._last_interp    = None
         self.selected_file   = None
+        self.on_automate     = None   # set by MainWindow — opens the batch panel
 
         # Pipeline option state (plain attributes — no tkinter vars)
         from config import config as _cfg
@@ -166,6 +167,15 @@ class AnalysisWidget(QWidget):
         btn_bar_layout.addWidget(self.plot_comparison_button)
 
         btn_bar_layout.addStretch()
+
+        automate_btn = _btn("⚡ Automate", self.open_automate)
+        automate_btn.setToolTip("Batch-process many recordings with one set of parameters")
+        automate_btn.setStyleSheet(
+            "QPushButton { background-color: #1565c0; color: white; font-weight: bold; "
+            "padding: 4px 12px; border-radius: 3px; }"
+            "QPushButton:hover { background-color: #1976d2; }"
+        )
+        btn_bar_layout.addWidget(automate_btn)
 
         btn_bar_layout.addWidget(_btn("History",    self.show_history_menu))
         btn_bar_layout.addWidget(_btn("Export",     self.export_menu))
@@ -1292,6 +1302,16 @@ class AnalysisWidget(QWidget):
     def open_settings(self):
         dlg = SettingsPanel(self, on_save_callback=self._refresh_interpretation)
         dlg.exec()
+
+    # -----------------------------------------------------------------------
+    # Automate (batch) — switches the main window to the batch panel
+    # -----------------------------------------------------------------------
+
+    def open_automate(self):
+        if callable(self.on_automate):
+            self.on_automate()
+        else:
+            QMessageBox.information(self, "Automate", "Batch panel is not available in this window.")
 
     # -----------------------------------------------------------------------
     # Export
