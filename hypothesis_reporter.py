@@ -64,7 +64,8 @@ class HypothesisReporter:
         band_power_a:  Dict[str, float],
         band_power_b:  Dict[str, float],
         trial_quality: Dict[str, Any],
-        audience:      str = "researcher"
+        audience:      str = "researcher",
+        predicted:     Optional[str] = None,  # "A > B", "B > A" or None
     ):
         self.hypothesis    = hypothesis.strip()
         self.cond_a        = condition_a
@@ -76,6 +77,7 @@ class HypothesisReporter:
         self.bp_b          = band_power_b
         self.trial_quality = trial_quality
         self.audience      = audience
+        self.predicted     = predicted
 
     # -----------------------------------------------------------------------
     # Main entry point
@@ -114,7 +116,8 @@ class HypothesisReporter:
         n        = tq.get("n_trials", 0)
         flags    = tq.get("flags", [])
         n_clean  = flags.count("clean")
-        n_reject = flags.count("rejected")
+        n        = tq.get("n_total", n)
+        n_reject = n - n_clean
         pct_kept = round(n_clean / n * 100, 1) if n else 0
 
         if pct_kept >= 90:
@@ -154,8 +157,9 @@ class HypothesisReporter:
         win_a   = mean_a[mask_a] if np.any(mask_a) else np.array([0.0])
         win_b   = mean_b[mask_b] if np.any(mask_b) else np.array([0.0])
 
-        peak_a  = float(win_a[np.argmax(np.abs(win_a))]) if len(win_a) else 0.0
-        peak_b  = float(win_b[np.argmax(np.abs(win_b))]) if len(win_b) else 0.0
+        # Mean amplitude in the window (less noise-driven than a single peak)
+        peak_a  = float(win_a.mean())
+        peak_b  = float(win_b.mean())
         diff    = peak_a - peak_b
 
         # Detected components in window
@@ -180,23 +184,23 @@ class HypothesisReporter:
         elif diff > 0:
             direction = "A > B"
             direction_text = self._phrase(
-                r=f"{self.cond_a} showed larger amplitude than {self.cond_b} "
+                r=f"{self.cond_a} was more positive than {self.cond_b} "
                   f"in the {t_lo}–{t_hi}ms window "
-                  f"(A peak: {round(peak_a,3)}µV, B peak: {round(peak_b,3)}µV, Δ={round(diff,3)}µV).",
-                c=f"Condition {self.cond_a} produced a stronger brain response than {self.cond_b} "
+                  f"(A mean: {round(peak_a,3)}µV, B mean: {round(peak_b,3)}µV, Δ={round(diff,3)}µV).",
+                c=f"Condition {self.cond_a} had a more positive signal than {self.cond_b} "
                   f"in the selected time window.",
-                g=f"The brain responded more strongly to {self.cond_a} than to {self.cond_b} "
+                g=f"The signal was more positive for {self.cond_a} than for {self.cond_b} "
                   f"during the time period you were interested in."
             )
         else:
             direction = "B > A"
             direction_text = self._phrase(
-                r=f"{self.cond_b} showed larger amplitude than {self.cond_a} "
+                r=f"{self.cond_b} was more positive than {self.cond_a} "
                   f"in the {t_lo}–{t_hi}ms window "
-                  f"(A peak: {round(peak_a,3)}µV, B peak: {round(peak_b,3)}µV, Δ={round(diff,3)}µV).",
-                c=f"Condition {self.cond_b} produced a stronger brain response than {self.cond_a} "
+                  f"(A mean: {round(peak_a,3)}µV, B mean: {round(peak_b,3)}µV, Δ={round(diff,3)}µV).",
+                c=f"Condition {self.cond_b} had a more positive signal than {self.cond_a} "
                   f"in the selected time window.",
-                g=f"The brain responded more strongly to {self.cond_b} than to {self.cond_a} "
+                g=f"The signal was more positive for {self.cond_b} than for {self.cond_a} "
                   f"during the time period you were interested in."
             )
 
@@ -301,86 +305,24 @@ class HypothesisReporter:
     ) -> Dict[str, Any]:
 
         direction = erp["direction"]
-        diff      = erp["difference"]
-        comps_a   = erp["components_a"]
+        diff      = round(erp["difference"], 3)
+        window    = f"{self.time_window[0]}–{self.time_window[1]} ms"
+        observed  = f"{self.cond_a} minus {self.cond_b} was {diff} µV (mean, {window})."
+        caveat    = " This is a description, not a statistical test."
 
-        # Simple rules for verdict
-        has_effect    = abs(diff) >= 0.1
-        has_component = len(comps_a) > 0
-
-        if has_effect and has_component:
-            verdict   = "Consistent with hypothesis"
-            colour    = "good"
-            rationale = self._phrase(
-                r=(
-                    f"The data shows a measurable amplitude difference between conditions "
-                    f"in the specified window ({round(diff,3)}µV), and at least one ERP component "
-                    f"was detected in {self.cond_a}. This pattern is consistent with a condition-specific "
-                    f"neural response."
-                ),
-                c=(
-                    f"The brain responses differ between the two conditions in the time window "
-                    f"you specified, and a recognised brain signal component was detected. "
-                    f"This supports your hypothesis."
-                ),
-                g=(
-                    f"The brain data shows a real difference between the two conditions "
-                    f"at the time you predicted, and a known brain signal was detected. "
-                    f"This is consistent with what your hypothesis predicted."
-                )
-            )
-        elif has_effect and not has_component:
-            verdict   = "Partial — effect present, no named component"
-            colour    = "medium"
-            rationale = self._phrase(
-                r=(
-                    f"An amplitude difference of {round(diff,3)}µV was observed in the window, "
-                    f"but no standard ERP component was detected at the expected latency. "
-                    f"The effect may be real but does not map onto a known component."
-                ),
-                c=(
-                    f"There is a difference between conditions but it doesn't match "
-                    f"a recognised brain signal pattern."
-                ),
-                g=(
-                    f"The brain did respond differently to the two conditions, "
-                    f"but the response doesn't match a well-known brain signal pattern. "
-                    f"It could still be meaningful — it just needs more investigation."
-                )
-            )
-        elif not has_effect:
-            verdict   = "Inconclusive — no measurable difference"
-            colour    = "medium"
-            rationale = self._phrase(
-                r=(
-                    f"No meaningful amplitude difference was found between {self.cond_a} "
-                    f"and {self.cond_b} in the {self.time_window[0]}–{self.time_window[1]}ms window. "
-                    f"This may reflect a null effect, insufficient power, or a mismatch between "
-                    f"the selected window and the actual response latency."
-                ),
-                c=(
-                    f"No clear difference was detected between the two conditions "
-                    f"in the selected time window."
-                ),
-                g=(
-                    f"The brain responded similarly to both conditions in the time period "
-                    f"you selected. This doesn't necessarily mean there is no effect — "
-                    f"the time window or conditions may need adjusting."
-                )
-            )
+        if direction == "no difference":
+            verdict, colour = "No measurable difference", "medium"
+        elif self.predicted is None:
+            verdict, colour = "Difference observed — no direction predicted", "info"
+        elif self.predicted == direction:
+            verdict, colour = "Difference in the predicted direction (untested)", "medium"
         else:
-            verdict   = "Inconclusive"
-            colour    = "medium"
-            rationale = self._phrase(
-                r="Results are mixed and do not clearly support or contradict the hypothesis.",
-                c="The results are unclear.",
-                g="The data doesn't give a clear answer either way."
-            )
+            verdict, colour = "Difference opposite to the predicted direction", "high"
 
         return {
             "verdict":   verdict,
             "colour":    colour,
-            "rationale": rationale
+            "rationale": observed + caveat
         }
 
     # -----------------------------------------------------------------------
@@ -512,18 +454,20 @@ class HypothesisReporter:
 
     def _generate_epoch_methods(self) -> str:
         tq     = self.trial_quality
-        n      = tq.get("n_trials", 0)
-        n_kept = tq.get("n_clean", n)
+        n      = tq.get("n_total", tq.get("n_trials", 0))
+        n_kept = tq.get("flags", []).count("clean")
         thresh = tq.get("threshold_uv", 100)
+        times  = self.erp_a["times"]
 
         return (
             f"Epochs were created time-locked to stimulus onset for conditions "
             f"{self.cond_a} and {self.cond_b}, spanning "
-            f"{self.time_window[0]}–{self.time_window[1]} ms post-stimulus. "
-            f"Trials exceeding ±{thresh} µV peak-to-peak on any EEG channel were rejected "
+            f"{round(times[0] * 1000)} to {round(times[-1] * 1000)} ms around onset. "
+            f"Trials exceeding {thresh} µV peak-to-peak on any EEG channel were rejected "
             f"({n - n_kept} of {n} trials removed). "
             f"Baseline correction was applied using the pre-stimulus period. "
-            f"ERPs were computed by averaging across retained trials per condition."
+            f"ERPs were computed by averaging across retained trials per condition. "
+            f"Mean amplitude was compared between {self.time_window[0]} and {self.time_window[1]} ms."
         )
 
     # -----------------------------------------------------------------------

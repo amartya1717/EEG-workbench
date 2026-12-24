@@ -57,6 +57,17 @@ The window opens full-screen. Press **Esc** to switch to a normal maximised wind
 
 ---
 
+### Self-test
+
+```bash
+python selftest.py
+```
+
+Runs the batch pipeline on synthetic recordings with a known flat channel, noisy channel, blinks
+and ERP effect, and reports what was recovered.
+
+---
+
 ## Single-file analysis
 
 This is the screen the app opens on.
@@ -79,9 +90,9 @@ This is the screen the app opens on.
 | 1 | Load `.set` file | No |
 | 2 | Bandpass filter (default 1–40 Hz) | Yes |
 | 3 | Notch filter (default 50 Hz) | Yes |
-| 4 | Average reference | No |
-| 5 | Bad-channel detection (flat or high-variance channels) | No |
-| 6 | Interpolate bad channels | Yes |
+| 4 | Bad-channel detection (flat channels, or noisy ones judged by a spread that ignores blinks) | No |
+| 5 | Interpolate bad channels | Yes |
+| 6 | Average reference | No |
 | 7 | Fit ICA (default 20 components) | Yes |
 | 8 | Artifact metrics (RMS, peak-to-peak) | No |
 
@@ -258,7 +269,7 @@ analysis to work.
 import batch_processor as bp
 
 settings = bp.default_settings()
-settings["analysis"]["roi_channels"] = "Pz,CPz"
+settings["analysis"]["roi_channels"] = "Pz,P3,P4"
 run = bp.BatchRun("Run 1", settings, bp.find_files("path/to/data"))
 bp.execute_run(run)
 
@@ -270,13 +281,12 @@ print(group["window_stats"])   # n, means, t, p, dz
 
 ## Known limitations
 
-- **Bad channels are detected after average referencing.** The reference spreads every channel's
-  signal across the others, so a completely flat channel may not be flagged. This applies to both
-  modes.
+- **Bad channels are detected on the recording's original reference.** An online reference channel
+  stored as all zeros will be flagged as flat and interpolated.
 - **Single-file mode reads `.set` files only.** The import dialog also lists `.edf/.csv/.txt`,
   but those will fail to load. Batch mode supports more formats.
-- **Single-file mode ignores two settings:** the bad-channel variance and flat thresholds in
-  Settings. Batch mode uses them.
+- **Brief bursts don't mark a channel bad.** Noisy-channel detection looks at typical signal
+  spread; short artifacts are left to epoch rejection.
 - **Single-file quality score isn't updated after ICA.** Applying an ICA exclusion doesn't
   recompute the artifact metrics. Batch mode recomputes them.
 - **Statistics are descriptive.** There is one paired t-test per run and no correction for multiple

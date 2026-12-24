@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import mne
 
-from preprocessing import EEGPreprocessor
+from preprocessing import EEGPreprocessor, match_channels
 from history_manager import HistoryManager
 from interpreter import EEGInterpreter
 from epoch_analyzer import EpochAnalyzer
@@ -99,7 +99,7 @@ def default_settings() -> Dict[str, Any]:
             "condition_b":   "",
             "window_lo_ms":  250.0,
             "window_hi_ms":  500.0,
-            "roi_channels":  "",               # blank = all EEG channels
+            "roi_channels":  "Pz",             # electrodes averaged for the ERP
             "audience":      ui.get("default_audience", "researcher"),
         },
         "output": {
@@ -228,6 +228,32 @@ def _empty_result(path: str) -> Dict[str, Any]:
     }
 
 
+def _save_cleaned(raw, settings: Dict[str, Any], res: Dict[str, Any]) -> None:
+    out = settings["output"]
+    if not (raw is not None and out.get("save_cleaned") and out.get("output_folder")):
+        return
+    try:
+        os.makedirs(out["output_folder"], exist_ok=True)
+        stem = res["name"]
+        for ext in SUPPORTED_EXTENSIONS:
+            if stem.lower().endswith(ext):
+                stem = stem[: -len(ext)]
+                break
+        target = os.path.join(out["output_folder"], f"{stem}_cleaned_raw.fif")
+        # a re-run may read the data from this very file, so don't overwrite it
+        if os.path.abspath(target) != os.path.abspath(res.get("cleaned_path") or "") \
+                or not os.path.exists(target):
+            raw.save(target, overwrite=True, verbose=False)
+        res["cleaned_path"] = target
+    except Exception as e:
+        res["warnings"].append(f"Could not save cleaned file: {e}")
+
+
+def _status(res: Dict[str, Any]) -> str:
+    # epoch_note means something is missing or incomplete in the analysis
+    return "warning" if res["warnings"] or res.get("epoch_note") else "ok"
+
+
 def process_file(path: str, settings: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[mne.io.BaseRaw]]:
     """
     Full pipeline for one file. Never raises — errors are captured in the
@@ -266,9 +292,7 @@ def process_file(path: str, settings: Dict[str, Any]) -> Tuple[Dict[str, Any], O
             pre.apply_bandpass_filter(l_freq=s_pre["l_freq"], h_freq=s_pre["h_freq"])
         if s_pre["run_notch"]:
             pre.apply_notch_filter(freqs=s_pre["notch_freq"])
-        if s_pre["run_reference"]:
-            pre.set_average_reference()
-
+        # Detect and repair bad channels BEFORE average referencing
         bads = pre.detect_bad_channels(
             variance_z_threshold=s_pre["variance_z_threshold"],
             flat_std_threshold=s_pre["flat_std_threshold"],
@@ -286,6 +310,9 @@ def process_file(path: str, settings: Dict[str, Any]) -> Tuple[Dict[str, Any], O
                 pre.report["interpolation"] = {
                     "performed": False, "channels": bads, "reason": str(e)}
                 res["warnings"].append(f"Interpolation failed: {e}")
+
+        if s_pre["run_reference"]:
+            pre.set_average_reference()
 
         # --- ICA -----------------------------------------------------------
         if s_ica["fit"]:
@@ -317,23 +344,10 @@ def process_file(path: str, settings: Dict[str, Any]) -> Tuple[Dict[str, Any], O
         pre.raw = None
         pre.ica = None
 
-        out = settings["output"]
-        if out.get("save_cleaned") and out.get("output_folder"):
-            try:
-                os.makedirs(out["output_folder"], exist_ok=True)
-                stem = res["name"]
-                for ext in SUPPORTED_EXTENSIONS:
-                    if stem.lower().endswith(ext):
-                        stem = stem[: -len(ext)]
-                        break
-                target = os.path.join(out["output_folder"], f"{stem}_cleaned_raw.fif")
-                cleaned.save(target, overwrite=True, verbose=False)
-                res["cleaned_path"] = target
-            except Exception as e:
-                res["warnings"].append(f"Could not save cleaned file: {e}")
+        _save_cleaned(cleaned, settings, res)
 
         res.update(analyse_epochs(cleaned, settings))
-        res["status"] = "warning" if res["warnings"] else "ok"
+        res["status"] = _status(res)
 
     except Exception as e:
         res["status"] = "error"
@@ -387,7 +401,7 @@ def _run_ica(pre: EEGPreprocessor, s_ica: Dict[str, Any], res: Dict[str, Any]) -
             if "eog" in types:
                 idx, scores = pre.ica.find_bads_eog(raw, verbose=False)
             else:
-                proxies = [c for c in _parse_list(s_ica.get("eog_proxy", "")) if c in raw.ch_names]
+                proxies = match_channels(s_ica.get("eog_proxy", ""), raw.ch_names)
                 if not proxies:
                     raise ValueError("No EOG channel and no proxy channels present")
                 idx, scores = pre.ica.find_bads_eog(raw, ch_name=proxies, verbose=False)
@@ -497,7 +511,18 @@ def analyse_epochs(raw: Optional[mne.io.BaseRaw], settings: Dict[str, Any]) -> D
             out["epoch_note"] = "All trials were rejected — try a higher rejection threshold."
             return out
 
-        roi = [c for c in _parse_list(s_an.get("roi_channels", "")) if c in epochs.ch_names]
+        roi = match_channels(s_an.get("roi_channels", ""), epochs.ch_names)
+        have = {c.lower() for c in roi}
+        missing = [c for c in _parse_list(s_an.get("roi_channels", "")) if c.lower() not in have]
+        # After average referencing, the mean of ALL channels is zero by
+        # definition, so an ERP needs a chosen subset of electrodes.
+        use_erp = bool(roi) or not settings["preprocessing"]["run_reference"]
+        if not use_erp:
+            out["epoch_note"] = "No ERP: set ROI channels to electrodes in this recording, e.g. Pz."
+        elif missing:
+            used = ", ".join(roi) if roi else "all EEG channels"
+            out["epoch_note"] = (f"ROI channel(s) not in this recording: {', '.join(missing)}. "
+                                 f"Used {used}.")
         picks = roi if roi else "eeg"
         out["roi_used"] = ", ".join(roi) if roi else "all EEG"
 
@@ -513,13 +538,15 @@ def analyse_epochs(raw: Optional[mne.io.BaseRaw], settings: Dict[str, Any]) -> D
                 continue
             d = sub.get_data(picks=picks) * 1e6              # µV
             mean = d.mean(axis=(0, 1))
+            out["band_power"][str(cond)] = _band_power(sub.get_data(picks=picks) * 1e6, sfreq)
+            if not use_erp:
+                continue
             out["erp"][str(cond)] = {
                 "times": times.tolist(),
                 "mean_uv": mean.tolist(),
                 "n_trials": int(len(sub)),
                 "peaks": ea._detect_erp_components(times, mean),
             }
-            out["band_power"][str(cond)] = _band_power(d, sfreq)
             out["window"][str(cond)] = float(mean[wmask].mean()) if np.any(wmask) else None
 
     except Exception as e:
@@ -647,14 +674,17 @@ def execute_run(run: BatchRun, base: Optional[BatchRun] = None,
         with lock:
             i = started[0]
             started[0] += 1
-        if reuse and path in base.results:
+        # failed files are always processed again
+        if reuse and path in base.results and base.results[path]["status"] != "error":
             if progress:
                 progress(i, total, f"Re-analysing {name}")
             res = copy.deepcopy(base.results[path])
-            raw = None
-            if res["status"] != "error":
-                raw = base.get_cleaned(path)
-                res.update(analyse_epochs(raw, run.settings))
+            raw = base.get_cleaned(path)
+            res["warnings"] = [w for w in res["warnings"]
+                               if not w.startswith("Could not save cleaned file")]
+            _save_cleaned(raw, run.settings, res)
+            res.update(analyse_epochs(raw, run.settings))
+            res["status"] = _status(res)
         else:
             if progress:
                 progress(i, total, f"Processing {name}")
@@ -832,6 +862,7 @@ def compute_group(run: BatchRun) -> Dict[str, Any]:
     else:
         out["difference"] = None
     stats = _paired_stats(a_vals, b_vals)
+    out["not_in_stats"] = [r["name"] for r in res if r["name"] not in pair_names]
     stats.update({"subjects": pair_names, "a_values": a_vals, "b_values": b_vals})
     out["window_stats"] = stats
 
@@ -919,13 +950,14 @@ def group_methods_text(run: BatchRun, group: Dict[str, Any]) -> str:
         filt.append(f"notch filtered at {pre['notch_freq']} Hz")
     if filt:
         parts.append("Continuous data were " + " and ".join(filt) + ".")
-    if pre["run_reference"]:
-        parts.append("Data were re-referenced to the common average.")
     parts.append(
-        f"Bad channels were identified by a variance z-score above {pre['variance_z_threshold']} "
-        f"or a standard deviation below {pre['flat_std_threshold']} V"
+        f"Bad channels were identified as noisy (robust z-score of signal spread above "
+        f"{pre['variance_z_threshold']} and more than twice the median channel) "
+        f"or flat (standard deviation below {pre['flat_std_threshold']} V)"
         + (" and interpolated using spherical splines." if pre["interpolate_bads"] else ".")
     )
+    if pre["run_reference"]:
+        parts.append("Data were then re-referenced to the common average.")
     q = group.get("quality", {})
     if q.get("mean_bad_channels") is not None:
         parts.append(f"On average {q['mean_bad_channels']:.1f} channel(s) per recording were flagged.")

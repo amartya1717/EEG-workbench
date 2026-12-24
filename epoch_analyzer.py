@@ -194,6 +194,8 @@ class EpochAnalyzer:
 
         return {
             "n_trials":         len(ptp_per_trial),
+            # before rejection: rejected trials are already gone from epochs
+            "n_total":          self.report["n_trials_total"],
             "ptp_per_trial_uv": ptp_per_trial.tolist(),
             "rms_per_trial_uv": rms_per_trial.tolist(),
             "flags":            flags,
@@ -256,13 +258,14 @@ class EpochAnalyzer:
     def get_erp_comparison(
         self,
         condition_a: str,
-        condition_b: str
+        condition_b: str,
+        channel_indices: Optional[List[int]] = None
     ) -> Dict[str, Any]:
         """
         Compute ERPs for two conditions and their difference wave.
         """
-        erp_a = self.get_erp(condition_a)
-        erp_b = self.get_erp(condition_b)
+        erp_a = self.get_erp(condition_a, channel_indices)
+        erp_b = self.get_erp(condition_b, channel_indices)
 
         mean_a = np.array(erp_a["mean_uv"])
         mean_b = np.array(erp_b["mean_uv"])
@@ -279,7 +282,11 @@ class EpochAnalyzer:
     # 5. Band power per condition
     # -----------------------------------------------------------------------
 
-    def get_band_power(self, condition: Optional[str] = None) -> Dict[str, float]:
+    def get_band_power(
+        self,
+        condition: Optional[str] = None,
+        channel_indices: Optional[List[int]] = None
+    ) -> Dict[str, float]:
         """
         Compute mean power in standard EEG bands for a condition.
         Returns dict of {band_name: mean_power}.
@@ -294,6 +301,8 @@ class EpochAnalyzer:
 
         data  = subset.get_data(picks="eeg")   # (n_trials, n_ch, n_times)
         sfreq = self.epochs.info["sfreq"]
+        if channel_indices:
+            data = data[:, channel_indices, :]
 
         # Average across trials and channels before FFT
         mean_signal = data.mean(axis=0).mean(axis=0)  # (n_times,)

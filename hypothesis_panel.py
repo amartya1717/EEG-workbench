@@ -19,6 +19,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QTextCursor, QTextCharFormat, QColor
 
 from hypothesis_reporter import HypothesisReporter
+from preprocessing import match_channels
 
 
 # ---------------------------------------------------------------------------
@@ -139,6 +140,21 @@ class HypothesisPanel(QWidget):
         self._cond_b_combo = QComboBox()
         self._cond_b_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         ll.addWidget(self._cond_b_combo)
+
+        lbl_pred = QLabel("Predicted direction in the time window:")
+        lbl_pred.setFont(QFont("Arial", 9))
+        ll.addWidget(lbl_pred)
+        self._pred_combo = QComboBox()
+        self._pred_combo.addItem("No prediction", None)
+        self._pred_combo.addItem("A more positive than B", "A > B")
+        self._pred_combo.addItem("B more positive than A", "B > A")
+        ll.addWidget(self._pred_combo)
+
+        lbl_roi = QLabel("Channels to average (e.g. Pz,P3,P4):")
+        lbl_roi.setFont(QFont("Arial", 9))
+        ll.addWidget(lbl_roi)
+        self._roi_edit = QLineEdit("Pz")
+        ll.addWidget(self._roi_edit)
         self._sep(ll)
 
         # Section: Time window
@@ -236,9 +252,9 @@ class HypothesisPanel(QWidget):
             "The hypothesis text above is used as a label only — it is metadata. "
             "The tool does not read, parse, or interpret the words you type.\n\n"
             "All findings, verdicts, and conclusions in this report are computed "
-            "solely from the Condition A vs Condition B selection and the time "
-            "window you specified. Two different hypothesis statements with the "
-            "same conditions and window will produce identical results.\n\n"
+            "solely from the Condition A vs Condition B selection, the time "
+            "window and the predicted direction you specified. Two different hypothesis statements with the "
+            "same conditions, window and direction will produce identical results.\n\n"
             "Review all findings critically before drawing conclusions. "
             "This report is a structured summary of descriptive statistics — "
             "not a statistical inference or a clinical judgement.\n\nSuggested "
@@ -331,11 +347,18 @@ class HypothesisPanel(QWidget):
         checked = self._audience_group.checkedButton()
         audience = checked.property("value") if checked else "researcher"
 
+        names = list(self._analyzer.epochs.copy().pick("eeg").ch_names)
+        roi = match_channels(self._roi_edit.text(), names)
+        if not roi:
+            self._status.setText("⚠  Enter channel names from this recording, e.g. Pz.")
+            return
+        picks = [names.index(c) for c in roi]
+
         try:
-            erp_a         = self._analyzer.get_erp(condition=cond_a)
-            erp_b         = self._analyzer.get_erp(condition=cond_b)
-            band_power_a  = self._analyzer.get_band_power(condition=cond_a)
-            band_power_b  = self._analyzer.get_band_power(condition=cond_b)
+            erp_a         = self._analyzer.get_erp(cond_a, picks)
+            erp_b         = self._analyzer.get_erp(cond_b, picks)
+            band_power_a  = self._analyzer.get_band_power(cond_a, picks)
+            band_power_b  = self._analyzer.get_band_power(cond_b, picks)
             trial_quality = self._analyzer.get_trial_quality()
         except Exception as e:
             self._status.setText(f"Error computing results: {e}")
@@ -352,9 +375,11 @@ class HypothesisPanel(QWidget):
                 band_power_a  = band_power_a,
                 band_power_b  = band_power_b,
                 trial_quality = trial_quality,
-                audience      = audience
+                audience      = audience,
+                predicted     = self._pred_combo.currentData()
             )
             result = reporter.generate()
+            result["methods"] += f" Channels averaged: {', '.join(roi)}."
         except Exception as e:
             self._status.setText(f"Report generation error: {e}")
             return

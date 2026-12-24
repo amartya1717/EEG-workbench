@@ -177,7 +177,7 @@ class EEGInterpreter:
                 severity="high",
                 title=f"{len(bad_channels)} bad channels detected ({round(bad_ratio * 100)}% of montage)",
                 researcher=(
-                    f"Channels flagged by variance z-score or flat std: "
+                    f"Channels flagged by noise spread or flat std: "
                     f"{', '.join(bad_channels)}. Exceeds {round(t['bad_channel_ratio_medium']*100)}% threshold."
                 ),
                 clinician=(
@@ -486,40 +486,35 @@ class EEGInterpreter:
                     pass
 
         lines = []
-        lines.append(
-            f"Continuous EEG data were bandpass filtered ({l_freq}–{h_freq} Hz, "
-            f"FIR windowed sinc, zero-phase) and notch filtered at {notch} Hz to remove "
-            f"power line interference."
-        )
-        lines.append(
-            "Data were re-referenced to the common average."
-        )
-
+        filters = []
+        if any("bandpass" in s.lower() for s in steps):
+            filters.append(f"bandpass filtered ({l_freq}–{h_freq} Hz, FIR windowed sinc, zero-phase)")
+        if any("notch" in s.lower() for s in steps):
+            filters.append(f"notch filtered at {notch} Hz")
+        if filters:
+            lines.append("Continuous EEG data were " + " and ".join(filters) + ".")
         if bads:
             method = "spherical spline interpolation" if interp.get("performed") else "flagged but not interpolated"
             lines.append(
-                f"Bad channels ({', '.join(bads)}) were identified using variance z-score "
+                f"Bad channels ({', '.join(bads)}) were identified using noise spread "
                 f"and flat signal criteria, and addressed via {method}."
             )
         else:
             lines.append("No bad channels were identified.")
 
+        if any("average reference" in s.lower() for s in steps):
+            lines.append("Data were then re-referenced to the common average.")
+
         if ica.get("fitted"):
             n_comp   = ica.get("n_components_requested", 20)
             excluded = ica.get("excluded_components", [])
             lines.append(
-                f"Independent Component Analysis (FastICA, {n_comp} components) was applied "
-                f"to identify and remove artifactual sources."
+                f"Independent Component Analysis (FastICA, {n_comp} components) was fitted."
             )
             if excluded:
-                lines.append(
-                    f"Components {excluded} were rejected based on topographic and "
-                    f"temporal characteristics consistent with ocular and/or cardiac artifact."
-                )
+                lines.append(f"Components {excluded} were removed.")
             else:
-                lines.append(
-                    "No components were rejected following manual inspection."
-                )
+                lines.append("No components were removed.")
 
         return " ".join(lines)
 

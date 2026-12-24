@@ -9,18 +9,18 @@ class plot_manager:
         pass
 
 
-    def plot_raw_channel(self,raw = None):
+    def plot_raw_channel(self, raw=None, channel=None):
 
 
-        data, times = raw.get_data(picks=[0], return_times=True)  # first channel
-        channel_name = raw.ch_names[0]
+        channel_name = channel or raw.ch_names[0]
+        data, times = raw.get_data(picks=[channel_name], return_times=True)
 
         fig = Figure(figsize=(7, 4), dpi=100)
         ax = fig.add_subplot(111)
-        ax.plot(times, data[0])
-        ax.set_title(f"Raw EEG - {channel_name}")
+        ax.plot(times, data[0] * 1e6)
+        ax.set_title(f"Loaded signal, before preprocessing - {channel_name}")
         ax.set_xlabel("Time (s)")
-        ax.set_ylabel("Amplitude (V)")
+        ax.set_ylabel("Amplitude (µV)")
         ax.grid(True)
 
         return fig

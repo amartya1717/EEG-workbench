@@ -298,7 +298,7 @@ class AutomatePanel(QWidget):
         self._add_field(f, "analysis", "window_lo_ms", "Window from", "float", lo=-10000, hi=10000, dec=0, step=10, suffix="ms")
         self._add_field(f, "analysis", "window_hi_ms", "Window to", "float", lo=-10000, hi=10000, dec=0, step=10, suffix="ms")
         self._add_field(f, "analysis", "roi_channels", "ROI channels", "text",
-                        placeholder="blank = all EEG, or e.g. Pz,CPz,Cz")
+                        placeholder="e.g. Pz,P3,P4")
         self._add_field(f, "analysis", "audience", "Interpretation style", "choice",
                         choices=[("researcher", "Researcher"), ("clinician", "Clinician"),
                                  ("general", "General")])

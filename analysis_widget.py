@@ -12,6 +12,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 
 from PySide6.QtWidgets import (
+    QInputDialog,
     QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QTextEdit, QTabWidget, QFileDialog,
     QMessageBox, QDialog, QLineEdit, QRadioButton,
@@ -948,9 +949,9 @@ class AnalysisWidget(QWidget):
 
         metrics = report.get("artifact_metrics", {})
         if metrics:
-            lines.append("\nArtifact Metrics:")
+            lines.append("\nArtifact Metrics (current signal):")
             for key, value in metrics.items():
-                lines.append(f"  - {key}: {value}")
+                lines.append(f"  - {key}: {value * 1e6:.1f} µV")
 
         interpolation = report.get("interpolation", {})
         if interpolation:
@@ -1013,7 +1014,12 @@ class AnalysisWidget(QWidget):
             QMessageBox.critical(self, "Error", "Run preprocessing first.")
             return
         try:
-            fig = self.visualize.plot_raw_channel(self.preprocessor.cleaned_raw)
+            raw = self.preprocessor.raw
+            name, ok = QInputDialog.getItem(
+                self, "Raw channel", "Channel:", list(raw.ch_names), 0, False)
+            if not ok:
+                return
+            fig = self.visualize.plot_raw_channel(raw, name)
             self.show_figure(fig)
         except Exception as e:
             QMessageBox.critical(self, "Raw channel plot error", str(e))
@@ -1236,16 +1242,16 @@ class AnalysisWidget(QWidget):
         e_notch   = _param_row("Frequency:", self._notch, "Hz")
         _sep_line(content_layout)
 
-        # Step 4 — Average reference (always on)
-        _step_row("4.  Average reference", True, enabled=False)
+        # Step 4 — Bad channel detection (always on)
+        _step_row("4.  Detect bad channels", True, enabled=False)
         _sep_line(content_layout)
 
-        # Step 5 — Bad channel detection (always on)
-        _step_row("5.  Detect bad channels", True, enabled=False)
+        # Step 5 — Interpolation
+        cb_interp = _step_row("5.  Interpolate bad channels", self._interpolate)
         _sep_line(content_layout)
 
-        # Step 6 — Interpolation
-        cb_interp = _step_row("6.  Interpolate bad channels", self._interpolate)
+        # Step 6 — Average reference (always on)
+        _step_row("6.  Average reference", True, enabled=False)
         _sep_line(content_layout)
 
         # Step 7 — ICA

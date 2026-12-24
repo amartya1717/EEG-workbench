@@ -22,6 +22,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 
 from epoch_analyzer import EpochAnalyzer
+from preprocessing import match_channels
 from visualisation import plot_manager
 
 
@@ -148,7 +149,7 @@ class EpochPanel(QWidget):
         self._cond_b_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         left_layout.addWidget(self._cond_b_combo)
 
-        lbl_ch = QLabel("Channel (for trial grid):")
+        lbl_ch = QLabel("Channel (ERP, band power, trials):")
         lbl_ch.setFont(QFont("Arial", 9))
         left_layout.addWidget(lbl_ch)
         self._channel_combo = QComboBox()
@@ -243,7 +244,8 @@ class EpochPanel(QWidget):
         self._channel_combo.clear()
         self._channel_combo.addItems(ch_names)
         if ch_names:
-            self._channel_combo.setCurrentText(ch_names[0])
+            default = match_channels("Pz", ch_names)
+            self._channel_combo.setCurrentText(default[0] if default else ch_names[0])
 
     def mark_epochs_stale(self):
         """
@@ -387,12 +389,18 @@ class EpochPanel(QWidget):
     # Section 3 — Plot buttons
     # -----------------------------------------------------------------------
 
+    def _channel_picks(self):
+        """The selected channel, as an index into the EEG channels."""
+        names = list(self.analyzer.epochs.copy().pick("eeg").ch_names)
+        name = self._channel_combo.currentText()
+        return [names.index(name)] if name in names else [0]
+
     def _plot_erp(self):
         if not self._epochs_ready():
             return
         try:
             cond = self._cond_a_combo.currentText() or None
-            erp  = self.analyzer.get_erp(condition=cond)
+            erp  = self.analyzer.get_erp(condition=cond, channel_indices=self._channel_picks())
             fig  = self.visualize.plot_erp(erp)
             self._show_figure(fig)
         except Exception as e:
@@ -410,7 +418,7 @@ class EpochPanel(QWidget):
             QMessageBox.critical(self, "Error", "Condition A and B must be different.")
             return
         try:
-            comparison = self.analyzer.get_erp_comparison(cond_a, cond_b)
+            comparison = self.analyzer.get_erp_comparison(cond_a, cond_b, self._channel_picks())
             fig = self.visualize.plot_erp_comparison(comparison)
             self._show_figure(fig)
         except Exception as e:
@@ -439,8 +447,8 @@ class EpochPanel(QWidget):
             QMessageBox.critical(self, "Error", "Select both Condition A and B.")
             return
         try:
-            bp_a = self.analyzer.get_band_power(condition=cond_a)
-            bp_b = self.analyzer.get_band_power(condition=cond_b)
+            bp_a = self.analyzer.get_band_power(cond_a, self._channel_picks())
+            bp_b = self.analyzer.get_band_power(cond_b, self._channel_picks())
             fig  = self.visualize.plot_epoch_band_power(bp_a, bp_b, cond_a, cond_b)
             self._show_figure(fig)
         except Exception as e:
@@ -480,7 +488,7 @@ class EpochPanel(QWidget):
         times = np.array(quality["times"])
 
         data = self.analyzer.epochs.get_data(picks="eeg")[index]
-        mean = data.mean(axis=0) * 1e6
+        mean = data[self._channel_picks()].mean(axis=0) * 1e6
 
         fig = Figure(figsize=(8, 3), dpi=100)
         ax  = fig.add_subplot(111)
@@ -494,7 +502,7 @@ class EpochPanel(QWidget):
             color=color
         )
         ax.set_xlabel("Time (ms)")
-        ax.set_ylabel("Mean amplitude (µV)")
+        ax.set_ylabel(f"{self._channel_combo.currentText()} (µV)")
         ax.grid(True, alpha=0.3)
         fig.tight_layout()
 

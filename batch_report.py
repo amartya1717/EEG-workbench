@@ -143,6 +143,9 @@ def build_html(run: BatchRun, group: Dict[str, Any], options: Optional[Dict[str,
                 sentence += f"; t({ws['df']}) = {ws['t']:.2f}, p {_e(format_p(ws['p']))}, d<sub>z</sub> = {ws['dz']:.2f}"
             sentence += ")."
             h.append(f"<p>{sentence}</p>")
+        if group.get("not_in_stats"):
+            h.append(f"<p class='warn'>Not in the paired statistics (no value for both conditions): "
+                     f"{_e(', '.join(group['not_in_stats']))}</p>")
         if q.get("review"):
             h.append(f"<p class='warn'>Review recommended (score below 'Acceptable'): "
                      f"{_e(', '.join(q['review']))}</p>")

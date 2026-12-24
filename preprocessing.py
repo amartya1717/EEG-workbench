@@ -6,6 +6,14 @@ import numpy as np
 import mne
 from mne.preprocessing import ICA
 from history_manager import HistoryManager
+from config import config
+
+
+def match_channels(wanted: str, ch_names) -> List[str]:
+    """Channels named in a comma-separated list, ignoring capitals."""
+    lookup = {c.lower(): c for c in ch_names}
+    keys = [t.strip().lower() for t in str(wanted or "").split(",")]
+    return [lookup[k] for k in keys if k in lookup]
 
 
 class EEGPreprocessor:
@@ -123,28 +131,28 @@ class EEGPreprocessor:
         ch_names = self.cleaned_raw.copy().pick("eeg").ch_names
 
         channel_std = np.std(data, axis=1)
-        channel_var = np.var(data, axis=1)
 
-        var_mean = np.mean(channel_var)
-        var_std = np.std(channel_var)
-
-        if var_std == 0:
-            var_z = np.zeros_like(channel_var)
-        else:
-            var_z = (channel_var - var_mean) / var_std
+        # Typical spread of each channel (scaled median absolute deviation).
+        # Unlike variance, brief large deflections such as blinks barely move it.
+        median = np.median(data, axis=1, keepdims=True)
+        spread = 1.4826 * np.median(np.abs(data - median), axis=1)
+        centre = np.median(spread)
+        scale = 1.4826 * np.median(np.abs(spread - centre))
+        spread_z = (spread - centre) / scale if scale > 0 else np.zeros_like(spread)
 
         bads = []
         for i, ch in enumerate(ch_names):
             if channel_std[i] < flat_std_threshold:
                 bads.append(ch)
-            elif abs(var_z[i]) > variance_z_threshold:
+            # Noisy: an outlier AND at least twice the typical channel
+            elif spread_z[i] > variance_z_threshold and spread[i] > 2 * centre:
                 bads.append(ch)
 
         bads = sorted(list(set(bads)))
         self.cleaned_raw.info["bads"] = bads
         self.report["bad_channels"] = bads
         self.report["steps"].append(
-            f"Detected bad channels using std/variance rules: {', '.join(bads) if bads else 'None'}"
+            f"Detected bad channels using flat/noise-spread rules: {', '.join(bads) if bads else 'None'}"
         )
 
         self.history.update_current_raw(self.cleaned_raw)
@@ -170,7 +178,8 @@ class EEGPreprocessor:
             self.report["notes"].append("No bad channels to interpolate.")
             return
 
-        self.interpolate = self.cleaned_raw.interpolate_bads(reset_bads=False)
+        # reset_bads=True so repaired channels are included in the reference and ICA
+        self.cleaned_raw.interpolate_bads(reset_bads=True)
         self.report["interpolation"] = {
             "performed": True,
             "channels": bads,
@@ -198,6 +207,12 @@ class EEGPreprocessor:
         """
         if self.cleaned_raw is None:
             raise ValueError("No EEG data loaded.")
+
+        # Interpolation and average reference reduce the data rank
+        if n_components is not None:
+            n_good = len(mne.pick_types(self.cleaned_raw.info, eeg=True, exclude="bads"))
+            n_interp = self.report.get("interpolation", {}).get("n_interpolated", 0)
+            n_components = max(2, min(n_components, n_good - n_interp - 1))
 
         ica = ICA(
             n_components=n_components,
@@ -264,6 +279,8 @@ class EEGPreprocessor:
         self.report["steps"].append(
             f"Applied ICA exclusion for components: {picks}"
         )
+        # the signal changed, so the earlier numbers are out of date
+        self.compute_artifact_metrics(record=False)
 
         self.history.add_snapshot(
             label=f"ICA Exclusion {picks}",
@@ -272,7 +289,7 @@ class EEGPreprocessor:
             details={"excluded_components": picks}
         )
 
-    def compute_artifact_metrics(self) -> Dict[str, Any]:
+    def compute_artifact_metrics(self, record: bool = True) -> Dict[str, Any]:
         """Compute simple artifact/quality metrics."""
         if self.cleaned_raw is None:
             raise ValueError("No EEG data loaded.")
@@ -293,6 +310,8 @@ class EEGPreprocessor:
         }
 
         self.report["artifact_metrics"] = metrics
+        if not record:
+            return metrics
         self.report["steps"].append("Computed artifact/quality metrics")
 
         self.history.update_current_raw(self.cleaned_raw)
@@ -319,9 +338,15 @@ class EEGPreprocessor:
 
         # Try EOG detection
         try:
-            eog_indices, eog_scores = self.ica.find_bads_eog(self.cleaned_raw)
+            # Without an EOG channel, use the frontal channels as a stand-in
+            proxies = None
+            if "eog" not in self.cleaned_raw.get_channel_types():
+                proxies = match_channels("Fp1,Fp2", self.cleaned_raw.ch_names) or None
+            eog_indices, eog_scores = self.ica.find_bads_eog(self.cleaned_raw, ch_name=proxies)
             suggested["eog_indices"] = eog_indices
-            suggested["eog_scores"] = [float(x) for x in eog_scores]
+            # one score list per reference channel: keep the strongest
+            scores = np.atleast_2d(np.asarray(eog_scores, float))
+            suggested["eog_scores"] = [float(x) for x in np.abs(scores).max(axis=0)]
         except Exception as e:
             suggested["eog_error"] = str(e)
 
@@ -333,6 +358,8 @@ class EEGPreprocessor:
         except Exception as e:
             suggested["ecg_error"] = str(e)
 
+        suggested["eog_indices"] = [int(i) for i in suggested["eog_indices"]]
+        suggested["ecg_indices"] = [int(i) for i in suggested["ecg_indices"]]
         combined = sorted(set(suggested["eog_indices"] + suggested["ecg_indices"]))
         suggested["suggested_exclude"] = combined
 
@@ -396,18 +423,24 @@ class EEGPreprocessor:
             _progress(f"Notch filter {notch_freq} Hz...")
             self.apply_notch_filter(freqs=notch_freq)
 
-        if run_reference:
-            _progress("Setting average reference...")
-            self.set_average_reference()
-
+        # Bad channels are found and repaired BEFORE average referencing, so a
+        # flat channel is still flat when tested and a noisy one doesn't leak
+        # into the reference. Channels left marked bad are excluded from it.
         bads = []
         if run_bad_channels:
             _progress("Detecting bad channels...")
-            bads = self.detect_bad_channels()
+            bads = self.detect_bad_channels(
+                variance_z_threshold=config.get("pipeline", "variance_z_threshold"),
+                flat_std_threshold=config.get("pipeline", "flat_std_threshold"),
+            )
 
         if interpolate_bads and bads:
             _progress(f"Interpolating {len(bads)} bad channel(s)...")
             self.interpolate_bad_channels(bads)
+
+        if run_reference:
+            _progress("Setting average reference...")
+            self.set_average_reference()
 
         if fit_ica:
             _progress(f"Fitting ICA ({n_ica_components} components)...")
